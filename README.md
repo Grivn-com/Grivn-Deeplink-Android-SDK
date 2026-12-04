@@ -128,20 +128,35 @@ gets `found == false`. Only a build installed another way (Android Studio,
 `adb install`, another store), or an install whose Play referrer couldn't be
 read, is matched on network and device signals, so when testing that way,
 tap the link on the device's own network first. Pass
-`onDeferredDeeplink` to `init`: the SDK checks once, on first
-launch, and calls you back **on a background thread**, so switch to the main
-thread before touching UI.
+`onDeferredDeeplink` to `init`: the SDK checks on the first launch after
+install and calls you back **on a background thread** at every launch (`found`
+is true at most once), so switch to the main thread before touching UI.
+`originalUrl` is the Grivn link the person tapped, not your destination:
+resolve it with `handleDynamicLink`, as you do for an App Link.
 
 ```kotlin
+import android.net.Uri
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
 DynamicLinksSDK.init(
     context = this,
     baseUrl = "https://api.grivn.com",
     secretKey = "grivn_pk_your_key",
     projectId = "your_project_id",
     onDeferredDeeplink = { result ->
-        if (result.found) {
-            // Background thread: keep the link, then route to it from your first Activity.
-            Log.d("DynamicLinks", "Deferred deep link: ${result.originalUrl}, utm_source: ${result.utmSource}")
+        // Background thread, at every launch; found is true at most once.
+        val tapped = result.originalUrl
+        if (result.found && tapped != null) {
+            // originalUrl is the Grivn link the person tapped, not your destination.
+            // Resolve it the same way as an App Link to get the deep link URL.
+            CoroutineScope(Dispatchers.IO).launch {
+                val destination = runCatching { DynamicLinksSDK.handleDynamicLink(Uri.parse(tapped)).url }.getOrNull()
+                Log.d("DynamicLinks", "Deferred deep link: $destination, utm_source: ${result.utmSource}")
+                // Keep destination, then route to it from your first Activity.
+            }
         }
     }
 )
