@@ -76,6 +76,9 @@ public object DynamicLinksSDK {
     // Event tracker
     private var eventTracker: EventTracker? = null
 
+    // Which links this install has opened (null without a Context)
+    private var openedLinks: OpenedLinkStore? = null
+
     // Coroutine scope used for automatic checks
     private val sdkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -171,6 +174,13 @@ public object DynamicLinksSDK {
         )
 
         isInitialized.set(true)
+
+        // Created whenever there is a Context, tracker or not, so that entries written
+        // by versions before 1.5.1 (which held full links) are converted either way.
+        openedLinks = context?.let {
+            OpenedLinkStore(it.getSharedPreferences(OpenedLinkStore.PREFS_NAME, Context.MODE_PRIVATE))
+        }
+        openedLinks?.let { store -> sdkScope.launch { store.convertLegacyEntries() } }
 
         // Initialize event tracker if analytics is enabled and projectId is available
         if (analyticsEnabled && projectId != null && context != null) {
@@ -358,9 +368,9 @@ public object DynamicLinksSDK {
             // WF-2 #4: the usual cause is an empty allowedHosts list (configure()
             // never called), which silently rejects every link. Make it actionable.
             if (allowedHosts.isEmpty()) {
-                SDKLogger.warn("Link rejected: allowedHosts is empty — call DynamicLinksSDK.configure(allowedHosts) with your project's short-link domain(s). url=$incomingUrl")
+                SDKLogger.warn("Link rejected (host ${incomingUrl.host}): allowedHosts is empty — call DynamicLinksSDK.configure(allowedHosts) with your project's short-link domain(s).")
             } else {
-                SDKLogger.warn("Invalid dynamic link (host not in allowedHosts $allowedHosts): $incomingUrl")
+                SDKLogger.warn("Invalid dynamic link: host ${incomingUrl.host} is not in allowedHosts $allowedHosts")
             }
             throw DynamicLinksSDKError.InvalidDynamicLink
         }
@@ -371,7 +381,8 @@ public object DynamicLinksSDK {
             when {
                 response.isSuccess -> {
                     val exchangeResponse = response.getOrNull()!!
-                    SDKLogger.info("exchangeShortLink succeeded — longLink=${exchangeResponse.longLink}")
+                    SDKLogger.info("exchangeShortLink succeeded")
+                    SDKLogger.debug("exchangeShortLink — longLink=${exchangeResponse.longLink}")
 
                     // Check minimum app version
                     val requiredVersion = exchangeResponse.amv?.toIntOrNull()
@@ -395,16 +406,8 @@ public object DynamicLinksSDK {
                         }
                     }
 
-                    // Auto-event: deeplink_first_open or deeplink_reopen
                     if (analyticsEnabled) {
-                        val prefs = appContext?.getSharedPreferences("grivn_events", android.content.Context.MODE_PRIVATE)
-                        val key = "deeplink_opened_${incomingUrl}"
-                        if (prefs != null && !prefs.getBoolean(key, false)) {
-                            prefs.edit().putBoolean(key, true).apply()
-                            trackEvent("deeplink_first_open", mapOf("url" to incomingUrl.toString()))
-                        } else {
-                            trackEvent("deeplink_reopen", mapOf("url" to incomingUrl.toString()))
-                        }
+                        reportOpen(incomingUrl.toString(), eventTracker, openedLinks)
                     }
 
                     DynamicLink(exchangeResponse.longLink)
@@ -416,6 +419,16 @@ public object DynamicLinksSDK {
                 }
             }
         }
+    }
+
+    /**
+     * Reports an open of [link] as `deeplink_first_open` or `deeplink_reopen`.
+     * Without an event tracker nothing is recorded: the record only serves that event.
+     */
+    internal fun reportOpen(link: String, tracker: EventTracker?, store: OpenedLinkStore?) {
+        if (tracker == null || store == null) return
+        val event = if (store.markOpened(link)) "deeplink_first_open" else "deeplink_reopen"
+        tracker.trackEvent(event, mapOf("url" to link))
     }
 
     // ============ Shortening links ============
