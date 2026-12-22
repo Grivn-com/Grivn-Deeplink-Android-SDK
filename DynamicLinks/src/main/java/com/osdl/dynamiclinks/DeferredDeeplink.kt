@@ -1,15 +1,15 @@
 package com.osdl.dynamiclinks
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.os.Build
 import android.webkit.WebSettings
+import com.android.installreferrer.api.InstallReferrerClient
 
 /**
  * Deferred deeplink data class.
  *
- * When a user is redirected to the app store via a deeplink and opens the app
- * for the first time, the original link data can be retrieved.
+ * When a user is redirected to the app store via a deeplink and then opens
+ * the installed app, the original link data can be retrieved.
  */
 data class DeferredDeeplinkData(
     /** Whether a deferred deeplink was found. */
@@ -49,14 +49,35 @@ data class DeferredDeeplinkData(
     fun getCustomData(key: String): Any? = linkData?.get(key)
 }
 
+/** What reading Play's install referrer gave. */
+internal sealed interface ReferrerRead {
+    /** Play handed over the referrer. */
+    data class Read(val referrer: String) : ReferrerRead
+
+    /** Play's referrer service isn't reachable right now: read it again at a later launch (GRIVN-392). */
+    object NotNow : ReferrerRead
+
+    /** This device can't give the referrer (Play Store too old, or the call isn't allowed). */
+    object Unavailable : ReferrerRead
+
+    companion object {
+        /** What a referrer client whose setup finished with [responseCode], other than OK, gave. */
+        fun afterSetupFailed(responseCode: Int): ReferrerRead = when (responseCode) {
+            InstallReferrerClient.InstallReferrerResponse.SERVICE_UNAVAILABLE,
+            InstallReferrerClient.InstallReferrerResponse.SERVICE_DISCONNECTED -> NotNow
+            else -> Unavailable
+        }
+    }
+}
+
 /**
- * How a first launch looks for the link that led to the install (GRIVN-257).
+ * How the SDK looks for the link that led to the install (GRIVN-257).
  *
  * Every Grivn redirect to Google Play puts its click in the install referrer,
  * so for an app Play installed the referrer is the whole answer: it names the
  * install's own click, or the install didn't come from a link. Matching on the
- * network could then only find someone else's click on the same network, so it
- * is used only for an install with no referrer to go by.
+ * network could then only find someone else's click, so it is used only for
+ * an install with no referrer to go by.
  */
 internal sealed interface DeferredLookup {
     /** Play's referrer names a Grivn click: ask for that click's link. */
@@ -65,17 +86,22 @@ internal sealed interface DeferredLookup {
     /** Play installed the app, but not from a Grivn link: there is no link to find. */
     object NotFromALink : DeferredLookup
 
-    /** No referrer to go by (Play didn't install the app, or its referrer couldn't be read): match on the network. */
+    /** No referrer to go by (Play didn't install the app, or this device can't give its referrer): match on the network. */
     object ByFingerprint : DeferredLookup
+
+    /** Play installed the app, but its referrer service isn't reachable yet: ask nothing now, read it at a later launch. */
+    object TryLater : DeferredLookup
 
     companion object {
         /**
          * @param installedByPlay whether Google Play installed the app.
-         * @param referrer the install referrer Play returned; null when it couldn't be read.
+         * @param referrer what reading Play's install referrer gave; ignored when Play didn't install the app.
          */
-        fun of(installedByPlay: Boolean, referrer: String?): DeferredLookup = when {
-            !installedByPlay || referrer == null -> ByFingerprint
-            namesAGrivnClick(referrer) -> ByReferrer(referrer)
+        fun of(installedByPlay: Boolean, referrer: ReferrerRead): DeferredLookup = when {
+            !installedByPlay -> ByFingerprint
+            referrer is ReferrerRead.NotNow -> TryLater
+            referrer !is ReferrerRead.Read -> ByFingerprint
+            namesAGrivnClick(referrer.referrer) -> ByReferrer(referrer.referrer)
             else -> NotFromALink
         }
 
@@ -87,15 +113,12 @@ internal sealed interface DeferredLookup {
 }
 
 /**
- * Deferred deeplink state manager and device information helper.
+ * What the deferred lookup sends about the device and its install.
  *
  * Fingerprint matching is performed on the server (based on IP + User-Agent);
  * the SDK neither generates nor sends a fingerprint ID.
  */
 internal object DeviceFingerprint {
-
-    private const val PREFS_NAME = "grivn_deferred_deeplink"
-    private const val KEY_FIRST_LAUNCH_CHECKED = "first_launch_checked"
 
     private const val PLAY_STORE_PACKAGE = "com.android.vending"
 
@@ -117,39 +140,6 @@ internal object DeviceFingerprint {
             null
         }
         return installer == PLAY_STORE_PACKAGE
-    }
-
-    /**
-     * Checks whether this is the first launch (deferred deeplink not checked yet).
-     */
-    fun isFirstLaunch(context: Context): Boolean {
-        val prefs = getPrefs(context)
-        return !prefs.getBoolean(KEY_FIRST_LAUNCH_CHECKED, false)
-    }
-
-    /**
-     * Marks that the first-launch check has been performed.
-     */
-    fun markFirstLaunchChecked(context: Context) {
-        getPrefs(context).edit().putBoolean(KEY_FIRST_LAUNCH_CHECKED, true).apply()
-    }
-
-    /**
-     * Resets the first-launch flag (for testing).
-     */
-    fun resetFirstLaunch(context: Context) {
-        getPrefs(context).edit().remove(KEY_FIRST_LAUNCH_CHECKED).apply()
-    }
-
-    /**
-     * Clears all cached data (for testing).
-     */
-    fun clearAll(context: Context) {
-        getPrefs(context).edit().clear().apply()
-    }
-
-    private fun getPrefs(context: Context): SharedPreferences {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     /**

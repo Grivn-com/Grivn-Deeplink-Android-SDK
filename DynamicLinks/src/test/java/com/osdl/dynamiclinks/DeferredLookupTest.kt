@@ -1,5 +1,6 @@
 package com.osdl.dynamiclinks
 
+import com.android.installreferrer.api.InstallReferrerClient
 import com.google.gson.Gson
 import com.osdl.dynamiclinks.network.DeferredDeeplinkRequest
 import org.junit.Assert.assertEquals
@@ -16,10 +17,10 @@ class DeferredLookupTest {
 
     @Test
     fun playInstall_fromAGrivnLink_asksByReferrer() {
-        assertEquals(DeferredLookup.ByReferrer(grivn), DeferredLookup.of(installedByPlay = true, referrer = grivn))
+        assertEquals(DeferredLookup.ByReferrer(grivn), DeferredLookup.of(installedByPlay = true, referrer = read(grivn)))
         // a customer's own values on a Play-listing fallback stay in the referrer
         val withOwn = "utm_source=newsletter&deeplink_id=AbCd1234&grivn_click=x"
-        assertEquals(DeferredLookup.ByReferrer(withOwn), DeferredLookup.of(true, withOwn))
+        assertEquals(DeferredLookup.ByReferrer(withOwn), DeferredLookup.of(true, read(withOwn)))
     }
 
     @Test
@@ -31,20 +32,38 @@ class DeferredLookupTest {
             "deeplink_id",
             "my_deeplink_id=AbCd1234",
         )) {
-            assertEquals(referrer, DeferredLookup.NotFromALink, DeferredLookup.of(true, referrer))
+            assertEquals(referrer, DeferredLookup.NotFromALink, DeferredLookup.of(true, read(referrer)))
         }
     }
 
     @Test
     fun noReferrerToGoBy_matchesOnTheNetwork() {
-        // Play couldn't hand over the referrer
-        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(true, null))
+        // this device can't give the referrer
+        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(true, ReferrerRead.Unavailable))
         // Play didn't install the app (Android Studio, adb, another store): whatever
         // referrer Play reports doesn't describe this install
-        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(false, null))
-        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(false, "utm_source=google-play&utm_medium=organic"))
-        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(false, grivn))
+        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(false, ReferrerRead.Unavailable))
+        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(false, ReferrerRead.NotNow))
+        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(false, read("utm_source=google-play&utm_medium=organic")))
+        assertEquals(DeferredLookup.ByFingerprint, DeferredLookup.of(false, read(grivn)))
     }
+
+    /** GRIVN-392: Play's referrer service not reachable yet is no answer: read it at a later launch. */
+    @Test
+    fun referrerServiceNotReachable_triesLater() {
+        assertEquals(DeferredLookup.TryLater, DeferredLookup.of(true, ReferrerRead.NotNow))
+    }
+
+    @Test
+    fun referrerSetupFailures() {
+        assertEquals(ReferrerRead.NotNow, ReferrerRead.afterSetupFailed(InstallReferrerClient.InstallReferrerResponse.SERVICE_UNAVAILABLE))
+        assertEquals(ReferrerRead.NotNow, ReferrerRead.afterSetupFailed(InstallReferrerClient.InstallReferrerResponse.SERVICE_DISCONNECTED))
+        assertEquals(ReferrerRead.Unavailable, ReferrerRead.afterSetupFailed(InstallReferrerClient.InstallReferrerResponse.FEATURE_NOT_SUPPORTED))
+        assertEquals(ReferrerRead.Unavailable, ReferrerRead.afterSetupFailed(InstallReferrerClient.InstallReferrerResponse.DEVELOPER_ERROR))
+        assertEquals(ReferrerRead.Unavailable, ReferrerRead.afterSetupFailed(InstallReferrerClient.InstallReferrerResponse.PERMISSION_ERROR))
+    }
+
+    private fun read(referrer: String) = ReferrerRead.Read(referrer)
 
     @Test
     fun fingerprintRequest_saysTheInstallHasNoReferrer() {

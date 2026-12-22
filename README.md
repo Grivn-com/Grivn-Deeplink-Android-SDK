@@ -121,16 +121,21 @@ class MainActivity : AppCompatActivity() {
 ### 3. Handle Deferred Deep Links
 
 When someone taps your link before the app is installed, the SDK can hand you
-that link on the first launch after install. When Google Play installed the
+that link when the app first opens. When Google Play installed the
 app, the SDK reads the Play Install Referrer, which names the exact tap that
 led to the install, on any network; an install from Play that no tap led to
 gets `found == false`. Only a build installed another way (Android Studio,
-`adb install`, another store), or an install whose Play referrer couldn't be
-read, is matched on network and device signals, so when testing that way,
+`adb install`, another store), or a device that can't give its Play
+referrer, is matched on network and device signals, so when testing that way,
 tap the link on the device's own network first. Pass
-`onDeferredDeeplink` to `init`: the SDK checks on the first launch after
-install and calls you back **on a background thread** at every launch (`found`
-is true at most once), so switch to the main thread before touching UI.
+`onDeferredDeeplink` to `init`: the SDK checks at launch and calls you back
+**on a background thread** at every launch (`found` is true at most once), so
+switch to the main thread before touching UI.
+
+The check asks Grivn until Grivn has answered once. If a launch can't reach
+Grivn (no network, a timeout, a server error) or Play's referrer service isn't
+ready, that launch gets `found == false` and the next launch asks again, for up
+to 48 hours after the first try; links are matched for 48 hours after the tap.
 `originalUrl` is the Grivn link the person tapped, not your destination:
 resolve it with `handleDynamicLink`, as you do for an App Link.
 
@@ -162,11 +167,11 @@ DynamicLinksSDK.init(
 )
 ```
 
-`init(context, ...)` always runs this check on first launch, with or without a
+`init(context, ...)` always runs this check at launch, with or without a
 callback, so the callback is how you receive the result. Calling
-`checkDeferredDeeplink(context)` yourself afterwards returns `found == false`,
-because the first launch has already been checked. To repeat the lookup while
-testing, force it:
+`checkDeferredDeeplink(context)` yourself returns `found == false` once Grivn
+has answered, and while the check started by `init` is still running. To
+repeat the lookup while testing, force it:
 
 ```kotlin
 // Testing only: repeat the lookup on a later launch
@@ -184,7 +189,7 @@ Create a short dynamic link from components:
 
 > **Fallback URLs**: leave `fallbackURL` unset unless you want users without
 > the app to see a web page. Unset, they go to Google Play (or the App Store on
-> iOS) and the app gets this link on first launch (deferred deep link). Users
+> iOS) and the app gets this link when it first opens (deferred deep link). Users
 > sent to a web page get no deferred deep link.
 
 ```kotlin
@@ -235,9 +240,9 @@ lifecycleScope.launch {
 
 | Method | Description |
 |--------|-------------|
-| `init(context, baseUrl, secretKey, projectId, onDeferredDeeplink)` | Initialize the SDK; runs the deferred deep link check on first launch and enables analytics |
+| `init(context, baseUrl, secretKey, projectId, onDeferredDeeplink)` | Initialize the SDK; runs the deferred deep link check at launch (until Grivn has answered) and enables analytics |
 | `init(baseUrl, secretKey, projectId)` | Link handling only: no analytics, no deferred check |
-| `checkDeferredDeeplink(context, forceCheck)` | Repeat the deferred lookup (testing); `init(context, ...)` already checks on first launch |
+| `checkDeferredDeeplink(context, forceCheck)` | Repeat the deferred lookup (testing); `init(context, ...)` already checks at launch |
 | `configure(allowedHosts)` | Set allowed hosts for link validation |
 | `setTrustAllCerts(enabled)` | Deprecated: does nothing since 1.5.0 (see [Development Setup](#development-setup)) |
 | `handleDynamicLink(intent/uri)` | Parse a dynamic link and return `DynamicLink` |
