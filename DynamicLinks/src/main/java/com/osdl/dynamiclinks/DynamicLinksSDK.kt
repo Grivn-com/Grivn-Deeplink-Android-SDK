@@ -8,6 +8,7 @@ import android.os.RemoteException
 import com.android.installreferrer.api.InstallReferrerClient
 import com.android.installreferrer.api.InstallReferrerStateListener
 import com.osdl.dynamiclinks.network.ApiService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -76,6 +77,9 @@ public object DynamicLinksSDK {
     // Event tracker
     private var eventTracker: EventTracker? = null
 
+    // Which links this install has opened (null without a Context)
+    private var openedLinks: OpenedLinkStore? = null
+
     // Coroutine scope used for automatic checks
     private val sdkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -84,6 +88,11 @@ public object DynamicLinksSDK {
 
     // Application context (used for automatic checks)
     private var appContext: Context? = null
+
+    // When the deferred lookup asks the backend; made on first use (needs a Context)
+    @Volatile
+    private var deferredGateMade: DeferredLookupGate? = null
+    private val deferredGateLock = Any()
 
     // ============ Initialization ============
 
@@ -109,9 +118,10 @@ public object DynamicLinksSDK {
     /**
      * Initializes the SDK and automatically checks for deferred deeplinks.
      *
-     * On first launch, the SDK will automatically check whether there is a
-     * deferred deeplink and return the result via the callback. You do not
-     * need to call `checkDeferredDeeplink()` manually.
+     * At every launch until the backend has answered, the SDK automatically
+     * checks whether there is a deferred deeplink and returns the result via
+     * the callback (see `checkDeferredDeeplink()`). You do not need to call
+     * `checkDeferredDeeplink()` manually.
      *
      * Usage example:
      * ```kotlin
@@ -171,6 +181,13 @@ public object DynamicLinksSDK {
         )
 
         isInitialized.set(true)
+
+        // Created whenever there is a Context, tracker or not, so that entries written
+        // by versions before 1.5.1 (which held full links) are converted either way.
+        openedLinks = context?.let {
+            OpenedLinkStore(it.getSharedPreferences(OpenedLinkStore.PREFS_NAME, Context.MODE_PRIVATE))
+        }
+        openedLinks?.let { store -> sdkScope.launch { store.convertLegacyEntries() } }
 
         // Initialize event tracker if analytics is enabled and projectId is available
         if (analyticsEnabled && projectId != null && context != null) {
@@ -358,9 +375,9 @@ public object DynamicLinksSDK {
             // WF-2 #4: the usual cause is an empty allowedHosts list (configure()
             // never called), which silently rejects every link. Make it actionable.
             if (allowedHosts.isEmpty()) {
-                SDKLogger.warn("Link rejected: allowedHosts is empty — call DynamicLinksSDK.configure(allowedHosts) with your project's short-link domain(s). url=$incomingUrl")
+                SDKLogger.warn("Link rejected (host ${incomingUrl.host}): allowedHosts is empty — call DynamicLinksSDK.configure(allowedHosts) with your project's short-link domain(s).")
             } else {
-                SDKLogger.warn("Invalid dynamic link (host not in allowedHosts $allowedHosts): $incomingUrl")
+                SDKLogger.warn("Invalid dynamic link: host ${incomingUrl.host} is not in allowedHosts $allowedHosts")
             }
             throw DynamicLinksSDKError.InvalidDynamicLink
         }
@@ -371,7 +388,8 @@ public object DynamicLinksSDK {
             when {
                 response.isSuccess -> {
                     val exchangeResponse = response.getOrNull()!!
-                    SDKLogger.info("exchangeShortLink succeeded — longLink=${exchangeResponse.longLink}")
+                    SDKLogger.info("exchangeShortLink succeeded")
+                    SDKLogger.debug("exchangeShortLink — longLink=${exchangeResponse.longLink}")
 
                     // Check minimum app version
                     val requiredVersion = exchangeResponse.amv?.toIntOrNull()
@@ -395,16 +413,8 @@ public object DynamicLinksSDK {
                         }
                     }
 
-                    // Auto-event: deeplink_first_open or deeplink_reopen
                     if (analyticsEnabled) {
-                        val prefs = appContext?.getSharedPreferences("grivn_events", android.content.Context.MODE_PRIVATE)
-                        val key = "deeplink_opened_${incomingUrl}"
-                        if (prefs != null && !prefs.getBoolean(key, false)) {
-                            prefs.edit().putBoolean(key, true).apply()
-                            trackEvent("deeplink_first_open", mapOf("url" to incomingUrl.toString()))
-                        } else {
-                            trackEvent("deeplink_reopen", mapOf("url" to incomingUrl.toString()))
-                        }
+                        reportOpen(incomingUrl.toString(), eventTracker, openedLinks)
                     }
 
                     DynamicLink(exchangeResponse.longLink)
@@ -416,6 +426,16 @@ public object DynamicLinksSDK {
                 }
             }
         }
+    }
+
+    /**
+     * Reports an open of [link] as `deeplink_first_open` or `deeplink_reopen`.
+     * Without an event tracker nothing is recorded: the record only serves that event.
+     */
+    internal fun reportOpen(link: String, tracker: EventTracker?, store: OpenedLinkStore?) {
+        if (tracker == null || store == null) return
+        val event = if (store.markOpened(link)) "deeplink_first_open" else "deeplink_reopen"
+        tracker.trackEvent(event, mapOf("url" to link))
     }
 
     // ============ Shortening links ============
@@ -488,9 +508,15 @@ public object DynamicLinksSDK {
      * Checks for and retrieves a deferred deeplink (post-install deeplink).
      *
      * When a user goes to the app store via a deeplink and installs the app,
-     * call this method on first launch to obtain the original link data.
-     * This method only returns data on the first launch; subsequent calls
-     * will return `found = false`.
+     * this returns the original link data. `init(context, ...)` already calls
+     * it at launch.
+     *
+     * It asks the backend until the backend has answered once. A call that
+     * couldn't reach it (no network, a timeout, a server error) returns
+     * `found = false`, and the next call (usually the next launch) asks
+     * again, for up to 48 hours after the first try. After the answer, and
+     * while another call is asking, calls return `found = false`, so `found`
+     * is true at most once.
      *
      * Usage example:
      * ```kotlin
@@ -507,7 +533,7 @@ public object DynamicLinksSDK {
      * ```
      *
      * @param context Android context.
-     * @param forceCheck Whether to force a check (ignores the first-launch flag, useful for testing).
+     * @param forceCheck Whether to ask even after the backend has answered (for testing).
      * @return DeferredDeeplinkData containing whether a deferred deeplink was found and its data.
      * @throws DynamicLinksSDKError.NotInitialized if the SDK has not been initialized.
      */
@@ -524,65 +550,81 @@ public object DynamicLinksSDK {
             return DeferredDeeplinkData(found = false, linkData = null)
         }
 
-        // Check whether this is the first launch
-        if (!forceCheck && !DeviceFingerprint.isFirstLaunch(context)) {
-            return DeferredDeeplinkData(found = false, linkData = null)
-        }
-
-        SDKLogger.info("Checking deferred deeplink (forceCheck=$forceCheck)")
-
         return withContext(Dispatchers.IO) {
-            try {
-                // Mark that the first-launch check has been performed
-                DeviceFingerprint.markFirstLaunchChecked(context)
-
-                val userAgent = DeviceFingerprint.getDefaultUserAgent(context)
-
-                // An app Play installed is matched by its install referrer
-                // alone; matching on the network is only for an install with
-                // no referrer to go by (GRIVN-257, see DeferredLookup).
-                val byPlay = DeviceFingerprint.installedByPlay(context)
-                val lookup = DeferredLookup.of(byPlay, if (byPlay) readInstallReferrer(context) else null)
-                SDKLogger.debug("Deferred lookup: ${lookup::class.simpleName}")
-                val (result, tier) = when (lookup) {
-                    is DeferredLookup.ByReferrer -> askByReferrer(lookup.referrer, userAgent)
-                    DeferredLookup.NotFromALink -> NOT_FOUND to null
-                    DeferredLookup.ByFingerprint -> askByFingerprint(context, userAgent)
-                }
-                if (result.found) {
-                    SDKLogger.info("Deferred deeplink found (tier=$tier)")
-                    trackEvent("deferred_deeplink_match", mapOf("match_tier" to (tier ?: "unknown")))
-                    // The backend has recorded the install on the click it matched (GRIVN-258).
-                    trackEvent("app_install")
-                } else {
-                    SDKLogger.info("No deferred deeplink found")
-                }
-                result
-            } catch (e: Exception) {
-                SDKLogger.error("checkDeferredDeeplink exception", e)
-                NOT_FOUND
+            deferredGate(context).run(forceCheck) {
+                SDKLogger.info("Checking deferred deeplink (forceCheck=$forceCheck)")
+                lookUpDeferred(context)
             }
         }
     }
 
+    /** The gate for this install's deferred lookup; one per process. */
+    private fun deferredGate(context: Context): DeferredLookupGate =
+        deferredGateMade ?: synchronized(deferredGateLock) {
+            deferredGateMade ?: DeferredLookupGate(
+                (context.applicationContext ?: context)
+                    .getSharedPreferences(DeferredLookupGate.PREFS_NAME, Context.MODE_PRIVATE)
+            ).also { deferredGateMade = it }
+        }
+
+    /**
+     * Asks the backend for the link that led to this install, and returns
+     * its answer; null when there was no answer (see [deferredAnswer]).
+     */
+    private suspend fun lookUpDeferred(context: Context): DeferredDeeplinkData? {
+        val answer = try {
+            val userAgent = DeviceFingerprint.getDefaultUserAgent(context)
+
+            // An app Play installed is matched by its install referrer
+            // alone; matching on the network is only for an install with
+            // no referrer to go by (GRIVN-257, see DeferredLookup).
+            val byPlay = DeviceFingerprint.installedByPlay(context)
+            val lookup = DeferredLookup.of(byPlay, if (byPlay) readInstallReferrer(context) else ReferrerRead.Unavailable)
+            SDKLogger.debug("Deferred lookup: ${lookup::class.simpleName}")
+            when (lookup) {
+                is DeferredLookup.ByReferrer -> askByReferrer(lookup.referrer, userAgent)
+                DeferredLookup.NotFromALink -> NOT_FOUND to null
+                DeferredLookup.ByFingerprint -> askByFingerprint(context, userAgent)
+                DeferredLookup.TryLater -> null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SDKLogger.error("checkDeferredDeeplink exception", e)
+            null
+        }
+        val (result, tier) = answer ?: run {
+            SDKLogger.info("Deferred lookup got no answer; the next call asks again")
+            return null
+        }
+        if (result.found) {
+            SDKLogger.info("Deferred deeplink found (tier=$tier)")
+            trackEvent("deferred_deeplink_match", mapOf("match_tier" to (tier ?: "unknown")))
+            // The backend has recorded the install on the click it matched (GRIVN-258).
+            trackEvent("app_install")
+        } else {
+            SDKLogger.info("No deferred deeplink found")
+        }
+        return result
+    }
+
     private val NOT_FOUND = DeferredDeeplinkData(found = false, linkData = null)
 
-    /** Asks for the link of the click Play's install referrer names, and the match tier. */
-    private fun askByReferrer(referrer: String, userAgent: String): Pair<DeferredDeeplinkData, String?> {
+    /** Asks for the link of the click Play's install referrer names, and the match tier; null without an answer. */
+    private fun askByReferrer(referrer: String, userAgent: String): Pair<DeferredDeeplinkData, String?>? {
         val response = apiService.getDeferredByReferrer(referrerString = referrer, userAgent = userAgent)
-        val data = response.getOrNull() ?: run {
-            SDKLogger.warn("Install Referrer request failed", response.exceptionOrNull())
-            return NOT_FOUND to null
-        }
+        response.exceptionOrNull()?.let { SDKLogger.warn("Install Referrer request failed", it) }
+        val data = response.deferredAnswer() ?: return null
         return DeferredDeeplinkData(found = data.found, linkData = data.linkData) to "referrer"
     }
 
     /**
-     * Asks for a link clicked on this device's network, and the match tier.
-     * Only for an install with no referrer to go by (DeferredLookup.ByFingerprint),
-     * and the request says so: the backend matches an Android install only then.
+     * Asks for a link clicked on this device's network, and the match tier;
+     * null without an answer. Only for an install with no referrer to go by
+     * (DeferredLookup.ByFingerprint), and the request says so: the backend
+     * matches an Android install only then.
      */
-    private fun askByFingerprint(context: Context, userAgent: String): Pair<DeferredDeeplinkData, String?> {
+    private fun askByFingerprint(context: Context, userAgent: String): Pair<DeferredDeeplinkData, String?>? {
         val metrics = context.resources.displayMetrics
         val response = apiService.getDeferredDeeplink(
             userAgent = userAgent,
@@ -591,19 +633,13 @@ public object DynamicLinksSDK {
             language = Locale.getDefault().language,
             installReferrerUnavailable = true
         )
-        val data = response.getOrNull() ?: run {
-            SDKLogger.warn("Deferred deeplink request failed", response.exceptionOrNull())
-            return NOT_FOUND to null
-        }
+        response.exceptionOrNull()?.let { SDKLogger.warn("Deferred deeplink request failed", it) }
+        val data = response.deferredAnswer() ?: return null
         return DeferredDeeplinkData(found = data.found, linkData = data.linkData) to data.matchTier
     }
 
-    /**
-     * Reads the Google Play Install Referrer.
-     *
-     * @return The referrer string, or null if not available.
-     */
-    private suspend fun readInstallReferrer(context: Context): String? {
+    /** Reads the Google Play Install Referrer. */
+    private suspend fun readInstallReferrer(context: Context): ReferrerRead {
         return try {
             suspendCancellableCoroutine { continuation ->
                 val client = InstallReferrerClient.newBuilder(context).build()
@@ -613,26 +649,27 @@ public object DynamicLinksSDK {
                         when (responseCode) {
                             InstallReferrerClient.InstallReferrerResponse.OK -> {
                                 try {
-                                    val referrer = client.installReferrer.installReferrer
+                                    val referrer: String? = client.installReferrer.installReferrer
                                     client.endConnection()
-                                    if (continuation.isActive) continuation.resume(referrer)
+                                    val read = referrer?.let { ReferrerRead.Read(it) } ?: ReferrerRead.Unavailable
+                                    if (continuation.isActive) continuation.resume(read)
                                 } catch (e: RemoteException) {
                                     SDKLogger.warn("Install Referrer RemoteException", e)
                                     client.endConnection()
-                                    if (continuation.isActive) continuation.resume(null)
+                                    if (continuation.isActive) continuation.resume(ReferrerRead.NotNow)
                                 }
                             }
                             else -> {
                                 SDKLogger.debug("Install Referrer unavailable (code=$responseCode)")
                                 client.endConnection()
-                                if (continuation.isActive) continuation.resume(null)
+                                if (continuation.isActive) continuation.resume(ReferrerRead.afterSetupFailed(responseCode))
                             }
                         }
                     }
 
                     override fun onInstallReferrerServiceDisconnected() {
                         SDKLogger.debug("Install Referrer service disconnected")
-                        if (continuation.isActive) continuation.resume(null)
+                        if (continuation.isActive) continuation.resume(ReferrerRead.NotNow)
                     }
                 })
 
@@ -642,7 +679,7 @@ public object DynamicLinksSDK {
             }
         } catch (e: Exception) {
             SDKLogger.warn("readInstallReferrer exception", e)
-            null
+            ReferrerRead.Unavailable
         }
     }
     
@@ -660,13 +697,14 @@ public object DynamicLinksSDK {
     }
 
     /**
-     * Resets the first-launch state (for testing).
+     * Forgets the deferred lookup's state, so the next check asks the backend
+     * as a first launch does (for testing).
      *
      * @param context Android context.
      */
     @JvmStatic
     public fun resetDeferredDeeplinkState(context: Context) {
-        DeviceFingerprint.resetFirstLaunch(context)
+        deferredGate(context).reset()
     }
 
     // ============ Event Tracking ============

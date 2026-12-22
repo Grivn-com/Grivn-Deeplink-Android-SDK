@@ -86,8 +86,11 @@ internal class ApiService(
             // Path mode (GRIVN-2): null => backend default (UNGUESSABLE)
             pathMode = components.options?.pathLength?.toPathMode()
         )
-        
-        return post(url, body)
+
+        return when (val response = post<DeeplinkResponse>(url, body)) {
+            is ApiResponse.Success -> response.data.toShortenResponse()
+            is ApiResponse.Error -> ApiResponse.error(response.exception)
+        }
     }
     
     /**
@@ -350,28 +353,45 @@ internal data class EventBatchResponse(
 )
 
 /**
- * Deeplink response returned by the backend.
+ * The backend's reply to creating a link, as Gson reads it. Gson fills fields without
+ * running constructors, so any field may be null here whatever its JSON; the public
+ * [DynamicLinkShortenResponse] is built from this by [toShortenResponse].
  */
 internal data class DeeplinkResponse(
-    @SerializedName("id") val id: String,
-    @SerializedName("short_link") val shortLink: String,
-    @SerializedName("link") val link: String,
+    @SerializedName("id") val id: String?,
+    @SerializedName("short_link") val shortLink: String?,
+    @SerializedName("link") val link: String?,
     @SerializedName("name") val name: String?,
-    @SerializedName("apn") val apn: String?,
-    @SerializedName("afl") val afl: String?,
-    @SerializedName("amv") val amv: String?,
-    @SerializedName("ifl") val ifl: String?,
-    @SerializedName("isi") val isi: String?,
-    @SerializedName("imv") val imv: String?,
-    @SerializedName("ofl") val ofl: String?,
-    @SerializedName("st") val st: String?,
-    @SerializedName("sd") val sd: String?,
-    @SerializedName("si") val si: String?,
-    @SerializedName("utm_source") val utmSource: String?,
-    @SerializedName("utm_medium") val utmMedium: String?,
-    @SerializedName("utm_campaign") val utmCampaign: String?,
-    @SerializedName("utm_content") val utmContent: String?,
-    @SerializedName("utm_term") val utmTerm: String?
+    @SerializedName("warnings") val warnings: List<WarningResponse?>?
+) {
+    /**
+     * Builds the public response; `warnings` is an empty list when the backend sent
+     * none. Fails with a parse error if `id`, `short_link` or `link` is missing.
+     */
+    fun toShortenResponse(): ApiResponse<DynamicLinkShortenResponse> {
+        if (id == null || shortLink == null || link == null) {
+            return ApiResponse.error(
+                DynamicLinksSDKError.ParseError("Create-link response lacks id, short_link or link", null)
+            )
+        }
+        return ApiResponse.success(
+            DynamicLinkShortenResponse(
+                id = id,
+                shortLinkString = shortLink,
+                link = link,
+                name = name,
+                warnings = warnings.orEmpty().filterNotNull().map {
+                    DynamicLinkShortenResponse.Warning(it.warningCode.orEmpty(), it.warningMessage.orEmpty())
+                }
+            )
+        )
+    }
+}
+
+/** One entry of [DeeplinkResponse.warnings]. */
+internal data class WarningResponse(
+    @SerializedName("warningCode") val warningCode: String?,
+    @SerializedName("warningMessage") val warningMessage: String?
 )
 
 /**

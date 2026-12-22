@@ -89,7 +89,7 @@ public data class DynamicLinkComponents(
  * @property packageName The package name of the Android app associated with the link.
  * @property fallbackURL A web page to open instead of Google Play when the app is not installed.
  * Users sent there get no deferred deep link. By default (null) the user is taken to your
- * app's Google Play listing and the app receives the link on first launch.
+ * app's Google Play listing and the app receives the link when it first opens.
  * @property minimumVersion The minimum version of the app required to open the link.
  */
 public data class AndroidParameters(
@@ -142,7 +142,7 @@ public data class AnalyticsParameters(
  * @property appStoreID The App Store ID for the app associated with the link.
  * @property fallbackURL A web page to open instead of the App Store when the app is not installed.
  * Users sent there get no deferred deep link. By default (null) the user is taken to your
- * App Store listing and the app receives the link on first launch.
+ * App Store listing and the app receives the link when it first opens.
  * @property iPadFallbackURL Like [fallbackURL], for iPads.
  * @property minimumAppVersion The minimum version of the iOS app required to open the link.
  */
