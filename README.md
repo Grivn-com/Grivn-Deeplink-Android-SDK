@@ -19,7 +19,7 @@ dependencyResolutionManagement {
 ```kotlin
 // module build.gradle.kts
 dependencies {
-    implementation("com.github.Grivn-com:Grivn-Deeplink-Android-SDK:1.4.0")
+    implementation("com.github.Grivn-com:Grivn-Deeplink-Android-SDK:1.5.0")
 }
 ```
 
@@ -239,7 +239,7 @@ lifecycleScope.launch {
 | `init(baseUrl, secretKey, projectId)` | Link handling only: no analytics, no deferred check |
 | `checkDeferredDeeplink(context, forceCheck)` | Repeat the deferred lookup (testing); `init(context, ...)` already checks on first launch |
 | `configure(allowedHosts)` | Set allowed hosts for link validation |
-| `setTrustAllCerts(enabled)` | Trust all SSL certificates (dev only) |
+| `setTrustAllCerts(enabled)` | Deprecated: does nothing since 1.5.0 (see [Development Setup](#development-setup)) |
 | `handleDynamicLink(intent/uri)` | Parse a dynamic link and return `DynamicLink` |
 | `shorten(components)` | Create a short link from `DynamicLinkComponents` |
 | `isValidDynamicLink(intent/uri)` | Check if a link is a valid dynamic link |
@@ -305,17 +305,35 @@ try {
 
 ## Development Setup
 
-For development/testing with self-signed certificates:
+The SDK always checks the server's certificate. To reach a development server
+with a self-signed certificate, trust that certificate in your app's
+[network security config](https://developer.android.com/privacy-and-security/security-config).
+`debug-overrides` applies to debuggable builds only; Android ignores it in a
+release build.
 
-```kotlin
-DynamicLinksSDK
-    .setTrustAllCerts(true)  // ⚠️ Only for development!
-    .init(
-        baseUrl = "https://localhost:8080",
-        secretKey = "grivn_pk_your_dev_key",
-        projectId = "test_project"
-    )
+Put the certificate in `res/raw/dev_server.pem`, then:
+
+```xml
+<!-- res/xml/network_security_config.xml -->
+<network-security-config>
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="@raw/dev_server" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>
 ```
+
+```xml
+<!-- AndroidManifest.xml -->
+<application
+    android:networkSecurityConfig="@xml/network_security_config"
+    ...>
+```
+
+The certificate must name the host in your `baseUrl` as a subject alternative
+name; for an address such as `10.0.2.2` (your computer, seen from the
+emulator), that is an IP entry.
 
 ## License
 

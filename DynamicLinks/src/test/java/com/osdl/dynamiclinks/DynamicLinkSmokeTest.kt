@@ -3,6 +3,7 @@ package com.osdl.dynamiclinks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,5 +95,12 @@ class DynamicLinkSmokeTest {
         assertNull(data.deeplinkId)
         assertNull(data.utmSource)
         assertNull(data.getCustomData("anything"))
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun setTrustAllCerts_isStillCallableInAChain() {
+        // deprecated and without effect, but apps written before 1.5.0 call it
+        assertSame(DynamicLinksSDK, DynamicLinksSDK.setTrustAllCerts(true).setDebugMode(false))
     }
 }

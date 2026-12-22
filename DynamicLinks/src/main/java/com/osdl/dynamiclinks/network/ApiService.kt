@@ -13,12 +13,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /**
  * API service used by the SDK.
@@ -28,14 +23,13 @@ import javax.net.ssl.X509TrustManager
 internal class ApiService(
     private val baseUrl: String,
     private val secretKey: String,
-    private val timeout: Long = 30,
-    private val trustAllCerts: Boolean = false
+    private val timeout: Long = 30
 ) {
     private val gson = Gson()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     
     private val client: OkHttpClient by lazy {
-        val builder = OkHttpClient.Builder()
+        OkHttpClient.Builder()
             .connectTimeout(timeout, TimeUnit.SECONDS)
             .readTimeout(timeout, TimeUnit.SECONDS)
             .writeTimeout(timeout, TimeUnit.SECONDS)
@@ -48,30 +42,7 @@ internal class ApiService(
                     .build()
                 chain.proceed(request)
             }
-        
-        if (trustAllCerts) {
-            configureUnsafeSsl(builder)
-        }
-        
-        builder.build()
-    }
-    
-    /**
-     * Configures insecure SSL (development only).
-     */
-    private fun configureUnsafeSsl(builder: OkHttpClient.Builder) {
-        val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-        })
-
-        val sslContext = SSLContext.getInstance("TLS")
-        sslContext.init(null, trustAllCerts, SecureRandom())
-
-        builder
-            .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as X509TrustManager)
-            .hostnameVerifier { _, _ -> true }
+            .build()
     }
     
     /**

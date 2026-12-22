@@ -2,7 +2,6 @@ package com.osdl.dynamiclinks
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Build
 import android.os.RemoteException
@@ -59,7 +58,6 @@ public object DynamicLinksSDK {
 
     private val isInitialized = AtomicBoolean(false)
     private var allowedHosts: List<String> = emptyList()
-    private var trustAllCerts: Boolean = false
 
     /**
      * Whether analytics data collection is enabled (deferred deeplink & event tracking).
@@ -166,19 +164,10 @@ public object DynamicLinksSDK {
         this.appContext = context
         this.deferredDeeplinkCallback = callback
 
-        // Hard safety gate: trustAllCerts disables TLS validation and must NEVER
-        // take effect in a production app, even if an integrator left it on.
-        // Honor it only when the host app is debuggable; otherwise force false.
-        val effectiveTrustAllCerts = trustAllCerts && isAppDebuggable(context)
-        if (trustAllCerts && !effectiveTrustAllCerts) {
-            SDKLogger.warn("setTrustAllCerts(true) ignored: host app is not debuggable (TLS validation stays ON)")
-        }
-
         apiService = ApiService(
             baseUrl = this.baseUrl,
             secretKey = this.secretKey,
-            timeout = 30,
-            trustAllCerts = effectiveTrustAllCerts
+            timeout = 30
         )
 
         isInitialized.set(true)
@@ -304,27 +293,19 @@ public object DynamicLinksSDK {
     }
 
     /**
-     * Controls whether to trust all SSL certificates (development only).
+     * Does nothing: certificates are always checked.
      *
-     * Must be called before `init()`.
-     *
-     * SECURITY: this disables TLS certificate validation. It is honored ONLY when
-     * the host application is debuggable; in a release build the request is
-     * ignored and TLS validation stays on, so it can never weaken a shipped app.
+     * To reach a development server with a self-signed certificate, trust that
+     * certificate for debug builds in your app's network security config
+     * (`debug-overrides`); see "Development Setup" in the README.
      */
+    @Deprecated("Does nothing since 1.5.0. Trust a development certificate with debug-overrides in your app's network security config instead.")
     @JvmStatic
     public fun setTrustAllCerts(enabled: Boolean): DynamicLinksSDK {
-        trustAllCerts = enabled
+        if (enabled) {
+            SDKLogger.warn("setTrustAllCerts(true) does nothing since 1.5.0: use debug-overrides in the app's network security config")
+        }
         return this
-    }
-
-    /**
-     * True only when the host app is built debuggable (android:debuggable). Used
-     * to hard-gate insecure-SSL so it cannot take effect in production.
-     */
-    private fun isAppDebuggable(context: Context?): Boolean {
-        val ctx = context ?: return false
-        return (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     }
 
     /**
