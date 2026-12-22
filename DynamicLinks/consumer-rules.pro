@@ -7,6 +7,7 @@
 }
 -keep class com.osdl.dynamiclinks.network.** { *; }
 -keep class com.osdl.dynamiclinks.DynamicLinkShortenResponse { *; }
+-keep class com.osdl.dynamiclinks.ExchangeLinkResponse { *; }
 
 # Gson's own generic-type machinery (TypeToken) under R8.
 -keep class com.google.gson.reflect.TypeToken { *; }
