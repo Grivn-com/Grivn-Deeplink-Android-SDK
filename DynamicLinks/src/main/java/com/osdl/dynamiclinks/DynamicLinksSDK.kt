@@ -516,7 +516,9 @@ public object DynamicLinksSDK {
      * `found = false`, and the next call (usually the next launch) asks
      * again, for up to 48 hours after the first try. After the answer, and
      * while another call is asking, calls return `found = false`, so `found`
-     * is true at most once.
+     * is true at most once per install. An app that was removed and installed
+     * again, or moved to a new phone, asks again, also when Android restored
+     * its data from a backup; updating the app doesn't make it ask again.
      *
      * Usage example:
      * ```kotlin
@@ -561,9 +563,10 @@ public object DynamicLinksSDK {
     /** The gate for this install's deferred lookup; one per process. */
     private fun deferredGate(context: Context): DeferredLookupGate =
         deferredGateMade ?: synchronized(deferredGateLock) {
+            val app = context.applicationContext ?: context
             deferredGateMade ?: DeferredLookupGate(
-                (context.applicationContext ?: context)
-                    .getSharedPreferences(DeferredLookupGate.PREFS_NAME, Context.MODE_PRIVATE)
+                app.getSharedPreferences(DeferredLookupGate.PREFS_NAME, Context.MODE_PRIVATE),
+                InstallTimes.of(app)
             ).also { deferredGateMade = it }
         }
 

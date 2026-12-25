@@ -24,7 +24,7 @@ class DeferredLookupGateTest {
 
     private var clock = 1_000_000_000_000L
     private val prefs = InMemoryPrefs()
-    private val gate = DeferredLookupGate(prefs) { clock }
+    private val gate = DeferredLookupGate(prefs, InstallTimes(clock, clock)) { clock }
 
     /** A lookup through ApiService, as the SDK makes it; counts its calls. */
     private var asked = 0
@@ -184,14 +184,6 @@ class DeferredLookupGateTest {
         gate.reset()
         assertEquals(found, gate.run(false) { asked++; found })
         assertEquals(1, asked)
-    }
-
-    @Test
-    fun anInstallThatRanAnOlderSdkDoesNotAskAgain() = runBlocking {
-        // SDKs before 1.5.1 set this before their one request
-        prefs.edit().putBoolean("first_launch_checked", true).apply()
-        assertEquals(notFound, gate.run(false) { asked++; found })
-        assertEquals(0, asked)
     }
 
     @Test

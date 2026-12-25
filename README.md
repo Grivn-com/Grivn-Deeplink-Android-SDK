@@ -129,8 +129,8 @@ gets `found == false`. Only a build installed another way (Android Studio,
 referrer, is matched on network and device signals, so when testing that way,
 tap the link on the device's own network first. Pass
 `onDeferredDeeplink` to `init`: the SDK checks at launch and calls you back
-**on a background thread** at every launch (`found` is true at most once), so
-switch to the main thread before touching UI.
+**on a background thread** at every launch (`found` is true at most once
+per install), so switch to the main thread before touching UI.
 
 The check asks Grivn until Grivn has answered once. If a launch can't reach
 Grivn (no network, a timeout, a server error) or Play's referrer service isn't
@@ -152,7 +152,7 @@ DynamicLinksSDK.init(
     secretKey = "grivn_pk_your_key",
     projectId = "your_project_id",
     onDeferredDeeplink = { result ->
-        // Background thread, at every launch; found is true at most once.
+        // Background thread, at every launch; found is true at most once per install.
         val tapped = result.originalUrl
         if (result.found && tapped != null) {
             // originalUrl is the Grivn link the person tapped, not your destination.
@@ -233,6 +233,21 @@ lifecycleScope.launch {
     }
 }
 ```
+
+## What the SDK Keeps on the Device
+
+In your app's SharedPreferences, which only your app can read:
+
+- `grivn_deferred_deeplink`: whether the deferred deep link check has been
+  answered, when it was first tried, and when the app was installed.
+- `grivn_events`: with analytics on, a SHA-256 of each link opened (never the
+  link itself), to tell a first open from a reopen.
+
+Android backs these files up with your app's data unless you turn backups off,
+and you don't need to exclude them. When someone removes your app and installs
+it again, or moves to a new phone, the SDK sees that another install wrote the
+first file and checks for a deferred deep link once, as a new install does.
+Updating your app doesn't start another check.
 
 ## API Reference
 
