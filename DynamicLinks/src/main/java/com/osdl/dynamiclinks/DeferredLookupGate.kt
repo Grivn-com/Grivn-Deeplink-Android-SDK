@@ -1,5 +1,6 @@
 package com.osdl.dynamiclinks
 
+import android.content.Context
 import android.content.SharedPreferences
 import com.osdl.dynamiclinks.network.ApiResponse
 import com.osdl.dynamiclinks.network.DeferredDeeplinkResponse
@@ -15,9 +16,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  * first try. Within a process one lookup runs at a time: a call made while
  * one is running gets not-found, as a call after the answer does, so a link
  * is handed out once.
+ *
+ * All of this is per install. Android backups copy [prefs], so what another
+ * install noted there (the app was removed and installed again, or moved to a
+ * new phone) is forgotten, and this install asks as a first launch does
+ * (GRIVN-491).
+ *
+ * @param install when this app was installed; null when Android didn't say,
+ *   and then nothing is forgotten.
  */
 internal class DeferredLookupGate(
     private val prefs: SharedPreferences,
+    private val install: InstallTimes?,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val running = AtomicBoolean(false)
@@ -31,6 +41,7 @@ internal class DeferredLookupGate(
     suspend fun run(force: Boolean, lookup: suspend () -> DeferredDeeplinkData?): DeferredDeeplinkData {
         if (!running.compareAndSet(false, true)) return NOT_FOUND
         try {
+            forgetNotesOfAnotherInstall()
             if (!force && askingHasStopped()) return NOT_FOUND
             val answer = lookup() ?: return NOT_FOUND
             stopAsking()
@@ -43,6 +54,31 @@ internal class DeferredLookupGate(
     /** Forgets everything, so the next call asks as a first launch does (for testing). */
     fun reset() {
         prefs.edit().remove(KEY_STOPPED).remove(KEY_FIRST_TRY_AT).apply()
+    }
+
+    /**
+     * Forgets the other two notes if another install wrote them, and notes
+     * which install the notes are from now on. Runs before either is written,
+     * so neither is ever stored without the install it belongs to.
+     *
+     * SDKs before 1.5.2 didn't note the install. If the app has been updated
+     * since, their notes count as this install's: it may have asked, and
+     * asking again could get someone else's click. If it was never updated,
+     * this SDK is the only one this install has run, so the notes came from
+     * a backup.
+     */
+    private fun forgetNotesOfAnotherInstall() {
+        val noted = if (prefs.contains(KEY_INSTALLED_AT)) prefs.getLong(KEY_INSTALLED_AT, 0L) else null
+        if (install == null) {
+            // No install is later than this, so the notes count as this install's from now on.
+            if (noted == null) prefs.edit().putLong(KEY_INSTALLED_AT, Long.MAX_VALUE).apply()
+            return
+        }
+        if (noted == install.installedAt) return
+        val edit = prefs.edit().putLong(KEY_INSTALLED_AT, install.installedAt)
+        val fromAnotherInstall = if (noted != null) install.installedAt > noted else !install.updated
+        if (fromAnotherInstall) edit.remove(KEY_STOPPED).remove(KEY_FIRST_TRY_AT)
+        edit.apply()
     }
 
     /** Whether asking has stopped; past the window it stops now. Notes the first try's time. */
@@ -74,6 +110,9 @@ internal class DeferredLookupGate(
         private const val KEY_STOPPED = "first_launch_checked"
         private const val KEY_FIRST_TRY_AT = "first_lookup_at_ms"
 
+        /** [InstallTimes.installedAt] of the install that wrote the two above; since 1.5.2. */
+        private const val KEY_INSTALLED_AT = "installed_at_ms"
+
         /**
          * How long after the first try asking goes on. The backend matches a
          * click for 48 hours at most (docs/features/analytics.md), and the
@@ -83,6 +122,27 @@ internal class DeferredLookupGate(
         const val MATCH_WINDOW_MS = 48L * 60 * 60 * 1000
 
         private val NOT_FOUND = DeferredDeeplinkData(found = false, linkData = null)
+    }
+}
+
+/**
+ * When this app was installed on this device and when it was last updated, by
+ * the device's clock at the time. An update keeps [installedAt]; removing the
+ * app and installing it again doesn't.
+ */
+internal class InstallTimes(val installedAt: Long, private val updatedAt: Long) {
+
+    /** Whether the app has been updated since it was installed. */
+    val updated: Boolean get() = updatedAt != installedAt
+
+    companion object {
+        /** This app's times; null when the package manager doesn't give them. */
+        fun of(context: Context): InstallTimes? = try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            InstallTimes(info.firstInstallTime, info.lastUpdateTime)
+        } catch (_: Exception) {
+            null
+        }
     }
 }
 

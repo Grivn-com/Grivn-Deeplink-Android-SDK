@@ -88,8 +88,12 @@ class OpenedLinkStoreTest {
     }
 }
 
-/** SharedPreferences kept in a map, for JVM tests (the android.jar one is a stub). */
-internal class InMemoryPrefs : SharedPreferences {
+/**
+ * SharedPreferences kept in a map, for JVM tests (the android.jar one is a stub).
+ *
+ * @param onStored gets everything stored, after each edit.
+ */
+internal class InMemoryPrefs(private val onStored: (Map<String, *>) -> Unit = {}) : SharedPreferences {
     private val values = mutableMapOf<String, Any?>()
 
     override fun getAll(): Map<String, *> = values.toMap()
@@ -136,6 +140,7 @@ internal class InMemoryPrefs : SharedPreferences {
             if (clear) values.clear()
             removes.forEach { values.remove(it) }
             values.putAll(puts)
+            onStored(all)
             return true
         }
 
