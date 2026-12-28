@@ -1,9 +1,12 @@
 package com.osdl.dynamiclinks
 
+import android.app.LocaleManager
 import android.content.Context
+import android.content.res.Resources
 import android.os.Build
 import android.webkit.WebSettings
 import com.android.installreferrer.api.InstallReferrerClient
+import java.util.Locale
 
 /**
  * Deferred deeplink data class.
@@ -152,4 +155,31 @@ internal object DeviceFingerprint {
             "Android/${Build.VERSION.RELEASE} (${Build.MANUFACTURER}; ${Build.MODEL})"
         }
     }
+
+    /**
+     * The phone's first language, as [languageCode] writes it.
+     *
+     * The server compares it with the first language of the `Accept-Language`
+     * the browser sent with the click. `Locale.getDefault()` is no match for
+     * that: it is the language the app runs in, English on a phone set to
+     * Spanish then English when the app doesn't come in Spanish (GRIVN-496).
+     * A language picked for this app, in Settings or by the app itself,
+     * doesn't count either.
+     */
+    fun deviceLanguage(context: Context): String {
+        val phoneLocales = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.getSystemService(LocaleManager::class.java).systemLocales
+        } else {
+            Resources.getSystem().configuration.locales
+        }
+        return languageCode(phoneLocales.get(0))
+    }
+
+    /**
+     * The language without its region or script ("es", "zh"), or "unknown".
+     * Browsers send today's codes; `Locale.language` can still be an old one
+     * ("in" for Indonesian, "iw" for Hebrew).
+     */
+    fun languageCode(locale: Locale?): String =
+        locale?.toLanguageTag()?.substringBefore('-') ?: "unknown"
 }
