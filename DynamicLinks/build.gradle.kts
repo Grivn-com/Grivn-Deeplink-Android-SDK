@@ -82,5 +82,5 @@ afterEvaluate {
 }
 
 fun getGitVersion(): String {
-    return "1.5.2"
+    return "1.5.3"
 }
