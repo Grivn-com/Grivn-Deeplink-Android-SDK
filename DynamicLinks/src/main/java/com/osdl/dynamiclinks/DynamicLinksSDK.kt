@@ -15,7 +15,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -633,7 +632,7 @@ public object DynamicLinksSDK {
             userAgent = userAgent,
             screenResolution = "${metrics.widthPixels}x${metrics.heightPixels}",
             timezone = TimeZone.getDefault().id,
-            language = Locale.getDefault().language,
+            language = DeviceFingerprint.deviceLanguage(context),
             installReferrerUnavailable = true
         )
         response.exceptionOrNull()?.let { SDKLogger.warn("Deferred deeplink request failed", it) }
